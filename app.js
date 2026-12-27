@@ -169,6 +169,39 @@ async function show_pdf(body, src, title) {
     body.replaceChildren(el('p', {textContent: 'This PDF could not be shown here. Use Download.'}));
   }
 }
+// A drawing picture that zooms (wheel, pinch) and pans (drag). Resizing it, not scaling it, keeps lines sharp.
+function zoomable(img) {
+  const box = el('div', {className: 'zoom'}, img), held = new Map();
+  let fit = 0, scale = 1, x = 0, y = 0;
+  const place = () => { img.style.width = fit * scale + 'px'; img.style.transform = `translate(${x}px,${y}px)`; };
+  const whole = () => {
+    const {clientWidth: w, clientHeight: h} = box, shape = img.naturalHeight / img.naturalWidth;
+    fit = Math.min(w, h / shape); scale = 1; x = (w - fit) / 2; y = (h - fit * shape) / 2; place();
+  };
+  const zoom = (by, cx, cy) => {
+    const next = Math.min(40, Math.max(0.8, scale * by)), k = next / scale;
+    x = cx - (cx - x) * k; y = cy - (cy - y) * k; scale = next; place();
+  };
+  const local = e => { const r = box.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const middle = () => {
+    const all = [...held.values()], cx = all.reduce((t, q) => t + q[0], 0) / all.length, cy = all.reduce((t, q) => t + q[1], 0) / all.length;
+    return [cx, cy, all.length > 1 ? Math.hypot(all[0][0] - all[1][0], all[0][1] - all[1][1]) : 0];
+  };
+  img.onload = whole;
+  box.onwheel = e => { e.preventDefault(); zoom(Math.exp(-e.deltaY * 0.0015), ...local(e)); };
+  box.ondblclick = whole;
+  box.onpointerdown = e => { box.setPointerCapture(e.pointerId); held.set(e.pointerId, local(e)); };
+  box.onpointermove = e => {
+    if (!held.has(e.pointerId)) return;
+    const [ax, ay, apart] = middle();
+    held.set(e.pointerId, local(e));
+    const [bx, by, now] = middle();
+    x += bx - ax; y += by - ay;
+    if (apart && now) zoom(now / apart, bx, by); else place();
+  };
+  box.onpointerup = box.onpointercancel = e => held.delete(e.pointerId);
+  return box;
+}
 async function view_file(p, f) {
   const body = el('div', {className: 'viewbody'}, el('p', {textContent: 'Loading…'}));
   const drawing = ['dwg', 'dxf'].includes(ext(f));
@@ -185,9 +218,11 @@ async function view_file(p, f) {
   const type = TYPES[ext(f)];
   // Phones cannot run the CAD viewer (and the hosted copy has none), so a drawing is shown as a picture.
   if ((onPhone() || window.CLOUD) && drawing) {
-    const img = el('img', {src: await link('svg', p, f).catch(() => 'data:,'), alt: fileName(f)});
-    img.onerror = () => img.replaceWith(el('p', {textContent: 'This drawing could not be shown. Download it and open it in CAD.'}));
-    return body.replaceChildren(img, el('p', {className: 'mute', textContent: 'Pinch to zoom. A reading copy: check dimensions in CAD.'}));
+    const img = el('img', {alt: fileName(f), draggable: false});
+    img.onerror = () => body.replaceChildren(el('p', {textContent: 'This drawing could not be shown. Download it and open it in CAD.'}));
+    body.replaceChildren(zoomable(img), el('p', {className: 'mute', textContent: 'Scroll or pinch to zoom, drag to move, double-click to fit. A reading copy: check dimensions in CAD.'}));
+    img.src = await link('svg', p, f).catch(() => 'data:,');
+    return;
   }
   if (ext(f) === 'pdf') return show_pdf(body, await link('file', p, f), fileName(f));
   if (type === 'Images') return body.replaceChildren(el('img', {src: await link('file', p, f), alt: fileName(f)}));
@@ -472,6 +507,7 @@ addEventListener('hashchange', () => {
   flowData = ruleList = null;
   shown = location.hash;
   say('');
+  if (data) render();  // Switch at once; anything newer is drawn when it arrives.
   load();
 });
 addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });

@@ -6,7 +6,7 @@ window.CLOUD = (() => {
   const test = location.hostname === '127.0.0.1' && CONFIG.testApi;
   const API = test || 'https://www.googleapis.com/drive/v3/files';
   const TYPES = {pdf: 'application/pdf', svg: 'image/svg+xml', png: 'image/png', bmp: 'image/bmp', jpg: 'image/jpeg', jpeg: 'image/jpeg', json: 'application/json'};
-  let token = test ? 'test' : sessionStorage.getItem('token'), index = null, signing = null;
+  let token = test ? 'test' : sessionStorage.getItem('token'), index = null, signing = null, readAt = 0;
   const links = new Map();
   const note = text => document.getElementById('message').textContent = text;
 
@@ -59,9 +59,13 @@ window.CLOUD = (() => {
 
   return {
     async json(path) {
-      // Asking for the project list again (a new page view) picks up a newer publish.
-      if (!index || path === '/api/projects') {
-        try { index = await read(); }
+      // Pages open from the copy already held; a newer publish is looked for in the background.
+      if (index && Date.now() - readAt > 300000) {
+        readAt = Date.now();
+        read().then(found => index = found, () => {});
+      }
+      if (!index) {
+        try { index = await read(); readAt = Date.now(); }
         catch (error) {
           document.getElementById('main').textContent = error.message;
           token = null;

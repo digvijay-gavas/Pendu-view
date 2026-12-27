@@ -60,6 +60,9 @@ dl{display:grid;grid-template-columns:150px 1fr;gap:8px 16px;margin:0}dt{color:v
 .viewbody img{display:block;max-width:100%;margin:auto}
 .viewbody canvas.page{display:block;width:100%;margin:0 auto 8px;background:#fff;box-shadow:0 0 4px #0004}
 @media(pointer:coarse),(max-width:700px){.viewer{width:100vw;height:100dvh;max-height:none;border:0}.viewbody{padding:4px}}
+.viewbody:has(.zoom){display:flex;flex-direction:column;overflow:hidden}
+.zoom{position:relative;overflow:hidden;flex:1;min-height:0;touch-action:none;cursor:grab;background:#fff;user-select:none}
+.zoom:active{cursor:grabbing}.viewbody .zoom img{position:absolute;left:0;top:0;max-width:none;margin:0;transform-origin:0 0}
 .viewbody img.drawing{width:min(900px,100%);max-height:100%;object-fit:contain}
 .grid td{border:1px solid var(--line);padding:3px 8px;white-space:pre-wrap}
 .grid td:first-child{white-space:pre-wrap}
