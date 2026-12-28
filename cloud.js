@@ -1,5 +1,5 @@
 // Reads the dashboard's data from a Google Drive folder, signed in as the person looking.
-// Read-only: the only scope asked for is drive.readonly, and only the folder in config.js is read.
+// Read-only: the only scope asked for is drive.readonly, and only folders owned by the publishing account are read.
 window.CLOUD = (() => {
   const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
   // On 127.0.0.1 a test server stands in for Drive and no sign-in happens.
@@ -48,13 +48,68 @@ window.CLOUD = (() => {
     }
   }
 
+  async function list(q) {
+    const files = [];
+    for (let page = ''; ;) {
+      const reply = await (await drive(`${API}?pageSize=1000&fields=${encodeURIComponent('nextPageToken,files(id,name,mimeType,owners(emailAddress))')}` +
+        `&q=${encodeURIComponent(q + ' and trashed=false')}&pageToken=${page}`)).json();
+      files.push(...reply.files);
+      if (!(page = reply.nextPageToken)) return files;
+    }
+  }
+
+  // Anyone can share a folder with anyone, so only what the publishing account owns is believed.
+  const trusted = new Map();
+  async function fromOwner(file) {
+    const email = (file.owners?.[0]?.emailAddress || '').toLowerCase();
+    if (!trusted.has(email)) {
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email));
+      trusted.set(email, [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('') === CONFIG.ownerHash);
+    }
+    return trusted.get(email);
+  }
+  const owned = async files => (await Promise.all(files.map(fromOwner))).flatMap((yes, i) => yes ? [files[i]] : []);
+
+  // Start at the data folder (admins) and at whatever was shared with this person, then walk down level by level.
+  async function indexes() {
+    const FOLDER = 'application/vnd.google-apps.folder';
+    let level = [CONFIG.folderId, ...(await owned(await list(`sharedWithMe and mimeType='${FOLDER}'`))).map(f => f.id)];
+    const seen = new Set(), found = new Map();
+    for (let depth = 0; level.length && depth < 5; depth++) {
+      level = level.filter(id => !seen.has(id) && seen.add(id));
+      const below = [];
+      for (let i = 0; i < level.length; i += 40) {
+        const parents = level.slice(i, i + 40).map(id => `'${id}' in parents`).join(' or ');
+        below.push(...await owned(await list(`(${parents}) and (mimeType='${FOLDER}' or name='index.json')`)));
+      }
+      level = below.filter(f => f.mimeType === FOLDER).map(f => f.id);
+      for (const file of below) if (file.mimeType !== FOLDER) found.set(file.id, file);
+    }
+    return Promise.all([...found.keys()].map(async id => (await drive(`${API}/${id}?alt=media`)).json()));
+  }
+
   async function read() {
-    const query = `'${CONFIG.folderId}' in parents and name='index.json' and trashed=false`;
-    const {files} = await (await drive(API + '?fields=files(id)&q=' + encodeURIComponent(query))).json();
-    if (!files.length) throw new Error('The projects are not shared with this Google account.');
-    const found = await (await drive(`${API}/${files[0].id}?alt=media`)).json();
-    note('Updated ' + found.published.replace('T', ' '));
-    return found;
+    const all = await indexes();
+    if (!all.length) throw new Error('No projects are shared with this Google account.');
+    const out = {projects: {waiting: [], viewer: false, readonly: true, stages: all[0].stages, priorities: all[0].priorities,
+                            projects: [], broken: []}, rules: {rules: []}, flows: {}, files: {}};
+    const rules = new Map(), done = new Set();
+    // Where both copies of a project are visible, the internal one is used.
+    for (const part of all.sort((a, b) => (a.kind === 'customer') - (b.kind === 'customer'))) {
+      const code = part.project.code;
+      if (done.has(code)) continue;
+      done.add(code);
+      out.projects.projects.push(part.project);
+      out.projects.waiting.push(...part.waiting || []);
+      if (part.flow) out.flows[code] = part.flow;
+      for (const rule of part.rules || []) rules.set(rule.id, rule);
+      for (const [key, entry] of Object.entries(part.files))
+        out.files[key] = Object.fromEntries(Object.entries(entry).map(([route, name]) => [route, {name, id: part.ids[name]}]));
+    }
+    out.projects.projects.sort((a, b) => a.code.localeCompare(b.code));
+    out.rules.rules = [...rules.values()];
+    note('Updated ' + all.map(p => p.published).sort().pop().replace('T', ' '));
+    return out;
   }
 
   return {
@@ -78,15 +133,15 @@ window.CLOUD = (() => {
       return index.flows[path.split('/').pop()] || {steps: [], runs: [], params: []};
     },
     link(route, key) {
-      const name = index.files[key]?.[route], id = name && index.ids[name];
+      const {name, id} = index.files[key]?.[route] || {};
       if (!id) return Promise.reject(new Error('Not published'));
-      if (!links.has(name)) {
+      if (!links.has(id)) {
         const made = drive(`${API}/${id}?alt=media`).then(reply => reply.blob())
-          .then(blob => URL.createObjectURL(new Blob([blob], {type: TYPES[name.split('.').pop()] || 'application/octet-stream'})));
-        made.catch(() => links.delete(name));
-        links.set(name, made);
+          .then(blob => URL.createObjectURL(new Blob([blob], {type: TYPES[name.split('.').pop().toLowerCase()] || 'application/octet-stream'})));
+        made.catch(() => links.delete(id));
+        links.set(id, made);
       }
-      return links.get(name);
+      return links.get(id);
     }
   };
 })();

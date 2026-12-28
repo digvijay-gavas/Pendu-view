@@ -87,7 +87,7 @@ function home() {
   const tile = (label, number, stage) => el('button', {className: 'tile' + (filter === stage ? ' on' : ''),
     onclick: () => { filter = stage; render(); }}, el('b', {textContent: number}), label);
   return [
-    el('div', {className: 'tiles'}, tile('All projects', real.length, ''),
+    data.projects.every(p => p.limited) ? null : el('div', {className: 'tiles'}, tile('All projects', real.length, ''),
       data.stages.map(s => tile(s, real.filter(p => p.stage === s).length, s))),
     el('div', {className: 'tools'},
       el('input', {type: 'search', placeholder: 'Search projects', value: query, ariaLabel: 'Search projects',
@@ -202,6 +202,21 @@ function zoomable(img) {
   box.onpointerup = box.onpointercancel = e => held.delete(e.pointerId);
   return box;
 }
+// Marking a file for the customer is the same as sending it, so it is asked for by name. It goes out on publishing.
+function releaseButton(p, f) {
+  const button = el('button', {onclick: async () => {
+    const on = !f.released;
+    const by = on ? prompt(`Let ${p.customer} see "${fileName(f)}" after the next publish. Your name:`, localStorage.getItem('reviewer') || '') : '';
+    if (on && !by?.trim()) return;
+    if (by) localStorage.setItem('reviewer', by);
+    if (await sendJSON('/api/release/' + p.code, {path: f.path, by: by || '', on}, on ? 'Marked for the customer. Publish to send it' : 'Taken back. Publish to remove it')) {
+      f.released = on; label(); render();
+    }
+  }});
+  const label = () => button.textContent = f.released ? 'Shared with customer ✓' : 'Share with customer';
+  label();
+  return button;
+}
 async function view_file(p, f) {
   const body = el('div', {className: 'viewbody'}, el('p', {textContent: 'Loading…'}));
   const drawing = ['dwg', 'dxf'].includes(ext(f));
@@ -211,6 +226,7 @@ async function view_file(p, f) {
     el('div', {className: 'viewhead'}, el('b', {textContent: fileName(f)}),
       el('span', {className: 'mute', textContent: `${f['Email date']} · ${size(f.Bytes)}`}),
       download,
+      data.readonly ? null : releaseButton(p, f),
       drawing ? el('button', {textContent: 'PDF', onclick: async () => show_pdf(body, await link('pdf', p, f), fileName(f))}) : null,
       el('button', {textContent: 'Close', onclick: () => box.close()})), body);
   document.body.append(box);
@@ -263,7 +279,8 @@ function filesTab(p) {
       el('button', {className: 'item', disabled: !f.exists, title: fileName(f), onclick: () => view_file(p, f)},
         el('div', {className: 'shot'}, thumbnail(p, f)),
         el('div', {className: 'label', textContent: fileName(f)}),
-        el('div', {className: 'mute', textContent: f.exists ? `${f['Email date']} · ${size(f.Bytes)}` : 'Missing on disk'}))))
+        el('div', {className: 'mute', textContent: f.exists ? `${f['Email date']} · ${size(f.Bytes)}` : 'Missing on disk'}),
+        f.released ? chip('customer can see', 'approved') : null)))
       : el('p', {className: 'mute', textContent: 'No files collected yet.'})];
 }
 function editForm(p) {
@@ -364,7 +381,7 @@ function reviewPage(p, run) {
       el('div', {className: 'mute', textContent: `${run.at.replace('T', ' ')} · ${run.trigger}`}),
       run.review ? el('p', {textContent: `${run.status} by ${run.review.by}, ${run.review.at.replace('T', ' ')}. ${run.review.comment}`}) : null),
     run.open_rules.length ? el('div', {className: 'panel banner'}, el('h3', {textContent: 'Based on rules that are not approved'}),
-      el('ul', {}, run.open_rules.map(r => el('li', {}, el('b', {textContent: r.id + ' '}), `${r.question} ${r.answer}`))),
+      el('ul', {}, run.open_rules.map(r => el('li', {}, el('b', {textContent: r.id + ' '}), `${r.title}: ${r.guidance}`))),
       el('p', {}, 'On drawings these are orange or marked *. ', el('a', {href: '#/rules', textContent: 'Approve or reject rules'}))) : null,
     el('div', {className: 'panel'}, el('h3', {textContent: 'Drafted files'}), fileCards(p, run)),
     el('div', {className: 'panel'}, el('h3', {textContent: 'Automatic checks'}),
@@ -443,6 +460,44 @@ function reviewQueue(test) {
       el('td', {}, w.rules ? chip(`${w.rules} unapproved rule(s)`, 'changes') : null))))));
 }
 let ruleList = null;
+async function sendJSON(url, body, done) {
+  const reply = await fetch(url, {method: 'POST', headers: {'X-Dashboard': '1'}, body: JSON.stringify(body)});
+  if (!reply.ok) return say((await reply.json()).error);
+  dirty = false; say(done); return true;
+}
+const LEVELS = [['global', 'All projects'], ['customer', 'One customer'], ['project', 'One project']];
+function choice(pairs, value, onchange) {
+  const node = el('select', {onchange}, pairs.map(([key, label]) => el('option', {value: key, textContent: label})));
+  node.value = value;
+  return node;
+}
+// The customer or project a level needs, as a pick list.
+function appliesTo(level, value) {
+  const names = level === 'customer' ? [...new Set(data.projects.flatMap(p => [p.customer, p.end_customer]))].filter(Boolean)
+    : level === 'project' ? data.projects.map(p => p.code) : [];
+  const pick = choice(names.map(n => [n, n]), value || names[0] || '');
+  pick.hidden = !names.length;
+  return pick;
+}
+function levelPicker(rule) {
+  const holder = el('span'), level = choice(LEVELS, rule?.level || 'global', () => fill());
+  let who;
+  const fill = () => holder.replaceChildren(who = appliesTo(level.value, rule?.applies_to));
+  fill();
+  return {nodes: [level, holder], read: () => ({level: level.value, applies_to: level.value === 'global' ? '' : who.value})};
+}
+function newRule() {
+  const where = levelPicker(), title = el('input', {placeholder: 'Short title', className: 'wide', oninput: () => dirty = true});
+  const text = el('textarea', {placeholder: 'Guidance in plain words: what to do, when, and why', rows: 3, style: 'width:100%', oninput: () => dirty = true});
+  const strength = choice([['prefer', 'prefer'], ['must', 'must'], ['note', 'note']], 'prefer');
+  const add = async () => {
+    if (await sendJSON('/api/rules/add', {...where.read(), title: title.value, guidance: text.value, strength: strength.value},
+        'Added. It counts as pending until approved')) loadRules();
+  };
+  return el('details', {className: 'panel'}, el('summary', {textContent: 'Add a rule'}),
+    el('div', {className: 'tools'}, where.nodes, strength, title), text,
+    el('div', {className: 'tools'}, el('button', {className: 'primary', textContent: 'Add', onclick: add})));
+}
 async function loadRules() {
   ruleList = (await getJSON('/api/rules')).rules;
   render();
@@ -456,7 +511,8 @@ function ruleCard(r) {
   const comment = el('input', {placeholder: 'Comment', className: 'wide'});
   const decide = async decision => {
     localStorage.setItem('reviewer', by.value);
-    if (!confirm(`${decision === 'approve' ? 'Approve' : 'Reject'} rule ${r.id} as ${by.value || '?'}?`)) return;
+    const warning = r.against?.length && decision === 'approve' ? ` It goes against the must rule ${r.against.join(', ')}.` : '';
+    if (!confirm(`${decision === 'approve' ? 'Approve' : 'Reject'} rule ${r.id} as ${by.value || '?'}?${warning}`)) return;
     const reply = await fetch('/api/rules', {method: 'POST', headers: {'X-Dashboard': '1'}, body: JSON.stringify(
       {id: r.id, decision, by: by.value, comment: comment.value,
        values: Object.fromEntries(Object.entries(inputs).map(([k, n]) => [k, n.value]))})});
@@ -464,32 +520,45 @@ function ruleCard(r) {
     dirty = false; say('Saved. Run the design basis again to apply a changed value'); loadRules();
   };
   const status = {pending: 'review', approved: 'approved', rejected: 'rejected'}[r.status];
+  const where = data.readonly ? null : levelPicker(r);
+  const move = async () => {
+    if (await sendJSON('/api/rules/move', {id: r.id, ...where.read()}, 'Moved. It must be approved again')) loadRules();
+  };
   return el('div', {className: 'panel' + (r.status === 'approved' ? '' : ' banner')},
-    el('h3', {}, `${r.id}. ${r.question} `, chip(r.status === 'pending' ? 'pending approval' : r.status, status)),
-    el('p', {textContent: r.answer}),
-    el('div', {className: 'mute', textContent: `Applies to: ${r.scope} · Confidence: ${r.confidence} · Based on: ${r.basis}`}),
+    el('h3', {}, `${r.id}. ${r.title} `, chip(r.status === 'pending' ? 'pending approval' : r.status, status),
+      r.against?.length ? chip(`goes against must ${r.against.join(', ')}`, 'changes') : null),
+    el('p', {textContent: r.guidance}),
+    el('div', {className: 'mute', textContent: `${r.strength} · ${r.level === 'global' ? 'all projects' : r.level + ' ' + r.applies_to} · Based on: ${r.basis}`}),
     r.links.length ? el('div', {}, r.links.map((l, i) => [el('a', {href: l, target: '_blank', rel: 'noreferrer', textContent: `Source ${i + 1}`}), ' '])) : null,
     r.review ? el('p', {className: 'mute', textContent: `${r.status} by ${r.review.by}, ${r.review.at}. ${r.review.comment}`}) : null,
     el('div', {className: 'form'}, values),
     data.readonly ? null : el('div', {className: 'tools'}, by, comment,
       el('button', {className: 'primary', textContent: 'Approve', onclick: () => decide('approve')}),
-      el('button', {textContent: 'Reject', onclick: () => decide('reject')})));
+      el('button', {textContent: 'Reject', onclick: () => decide('reject')})),
+    data.readonly ? null : el('div', {className: 'tools'}, el('span', {className: 'mute', textContent: 'Level:'}), where.nodes,
+      el('button', {textContent: 'Move', onclick: move})));
 }
 function rulesPage() {
   if (!ruleList) { loadRules(); return [el('p', {textContent: 'Loading…'})]; }
   return [el('h1', {textContent: 'Rules'}),
-    el('p', {className: 'mute', textContent: 'Answers used to draw and calculate. Until approved, everything built on them is highlighted.'}),
-    ...[...ruleList].sort((a, b) => (a.status === 'approved') - (b.status === 'approved')).map(ruleCard)];
+    el('p', {className: 'mute', textContent: 'Guidance used to draw and calculate, the more specific level winning. Until approved, everything built on a rule is highlighted.'}),
+    data.readonly ? null : newRule(),
+    ...[['global', 'All projects'], ['customer', 'Customers'], ['project', 'Projects']].flatMap(([level, label]) => {
+      const found = ruleList.filter(r => r.level === level)
+        .sort((a, b) => a.applies_to.localeCompare(b.applies_to) || (a.status === 'approved') - (b.status === 'approved'));
+      return found.length ? [el('h2', {textContent: `${label} (${found.length})`}), ...found.map(ruleCard)] : [];
+    })];
 }
 function detail(p, tab, extra) {
   const at = data.stages.indexOf(p.stage);
   const tabs = {overview: ['Overview', overviewTab], files: [`Files (${p.files.length})`, filesTab], work: ['Work and review', q => workTab(q, extra)], history: ['History', historyTab]};
-  if (!tabs[tab]) tab = 'overview';
+  if (p.limited) for (const key of ['overview', 'work', 'history']) delete tabs[key];  // A customer sees released files only.
+  if (!tabs[tab]) tab = Object.keys(tabs)[0];
   return [
     el('p', {}, el('a', {href: '#/', textContent: '← All projects'})),
-    el('h1', {}, p.code + ' ', testChip(p), ' ', chip(p.stage), ' ', late(p) ? chip('overdue', 'high') : null),
+    el('h1', {}, p.code + ' ', testChip(p), ' ', p.limited ? null : chip(p.stage), ' ', late(p) ? chip('overdue', 'high') : null),
     el('div', {className: 'mute', textContent: `${p.customer} · ${p.title}`}),
-    el('div', {className: 'steps'}, data.stages.map((s, i) => el('span', {textContent: s, className: i === at ? 'now' : i < at ? 'done' : ''}))),
+    p.limited ? null : el('div', {className: 'steps'}, data.stages.map((s, i) => el('span', {textContent: s, className: i === at ? 'now' : i < at ? 'done' : ''}))),
     el('nav', {className: 'tabs'}, Object.entries(tabs).map(([key, [label]]) =>
       el('a', {href: `#/${p.code}/${key}`, className: key === tab ? 'on' : '', textContent: label}))),
     ...tabs[tab][1](p)];
