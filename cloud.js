@@ -99,6 +99,7 @@ window.CLOUD = (() => {
       const code = part.project.code;
       if (done.has(code)) continue;
       done.add(code);
+      out.projects.brand ||= part.brand || '';
       out.projects.projects.push(part.project);
       out.projects.waiting.push(...part.waiting || []);
       if (part.flow) out.flows[code] = part.flow;
