@@ -144,6 +144,16 @@ dialog::backdrop{background:#0a1a2b80}
 .viewbody img.drawing{width:min(900px,100%);max-height:100%;object-fit:contain}
 .grid td{border:1px solid var(--line);padding:3px 8px;white-space:pre-wrap}
 
+/* Loading */
+.loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:180px;color:var(--mute);font-size:13px}
+.spin,.shot:has(img.pending)::after{content:"";width:30px;height:30px;border-radius:50%;border:3px solid #d5dde7;border-top-color:var(--accent);animation:turn .8s linear infinite}
+@keyframes turn{to{transform:rotate(360deg)}}
+.viewbody{position:relative}
+.viewbody > .loading{height:100%}
+.loading.cover{position:absolute;inset:0;height:auto;background:#fffd;z-index:20}
+.shot{position:relative}.shot img.pending{opacity:0}.shot:has(img.pending)::after{position:absolute}
+.shot img.pending{width:1px;height:1px}
+
 /* Work, offer, rules */
 .checks{list-style:none;padding:0;margin:0}.checks li{padding:3px 0}
 summary{cursor:pointer;font-weight:600;margin:18px 0 10px}

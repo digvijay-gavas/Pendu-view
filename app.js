@@ -15,6 +15,8 @@ function el(tag, props = {}, ...kids) {
   return node;
 }
 const say = text => document.getElementById('message').textContent = text;
+const loading = (text = 'Loading…') => el('div', {className: 'loading', role: 'status'},
+  el('span', {className: 'spin'}), el('span', {textContent: text}));
 const chip = (text, kind = text) => el('span', {className: 'chip ' + kind, textContent: text});
 const testChip = p => p.test ? chip('test') : null;
 const count = (p, dir) => p.files.filter(f => f.Direction === dir).length;
@@ -196,16 +198,28 @@ function thumbnail(p, f) {
   const label = () => el('span', {className: 'badge', textContent: ext(f).toUpperCase()});
   const type = TYPES[ext(f)];
   if (!f.exists || (type !== 'Images' && ext(f) !== 'dwg')) return label();
-  const img = el('img', {loading: 'lazy', alt: ''});
+  const img = el('img', {loading: 'lazy', alt: '', className: 'pending'});
+  img.onload = () => img.className = '';
   img.onerror = () => img.replaceWith(label());
   link(ext(f) === 'dwg' ? 'thumb' : 'file', p, f).then(src => img.src = src, () => img.replaceWith(label()));
   return img;
 }
 const onPhone = () => matchMedia('(pointer: coarse)').matches || innerWidth < 700;
 // Desktop browsers show a PDF inside a page. Phone browsers do not, so pdf.js draws its pages there.
+// Puts content in the viewer and keeps the animation over it until `ready` says it can be seen.
+function reveal(body, ready, ...content) {
+  const cover = loading();
+  cover.classList.add('cover');
+  body.replaceChildren(...content, cover);
+  ready(() => cover.remove());
+}
+const onLoad = node => done => ['load', 'error'].forEach(e => node.addEventListener(e, done, {once: true}));
 async function show_pdf(body, src, title) {
-  if (!onPhone()) return body.replaceChildren(el('iframe', {src, title}));
-  body.replaceChildren(el('p', {textContent: 'Loading…'}));
+  if (!onPhone()) {
+    const frame = el('iframe', {src, title});
+    return reveal(body, onLoad(frame), frame);
+  }
+  body.replaceChildren(loading());
   try {
     const at = window.CLOUD ? new URL('pdfjs/', document.baseURI).href : '/pdfjs/';
     const lib = await import(at + 'legacy/build/pdf.min.mjs');
@@ -225,6 +239,7 @@ async function show_pdf(body, src, title) {
       target.width = viewport.width; target.height = viewport.height;
       target.style.aspectRatio = `${flat.width} / ${flat.height}`;
       await page.render({canvas: target, viewport}).promise.catch(() => {});
+      body.querySelector('.loading')?.remove();
     }), {root: body, rootMargin: '100% 0px'});
     const first = (await doc.getPage(1)).getViewport({scale: 1});
     const sheets = Array.from({length: doc.numPages}, (_, i) => {
@@ -233,7 +248,9 @@ async function show_pdf(body, src, title) {
       canvas.style.aspectRatio = `${first.width} / ${first.height}`;
       return canvas;
     });
-    body.replaceChildren(...sheets);
+    const cover = loading();
+    cover.classList.add('cover');
+    body.replaceChildren(...sheets, cover);  // Taken away when the first page is drawn.
     sheets.forEach(c => watch.observe(c));
   } catch (error) {
     console.error(error);
@@ -274,7 +291,7 @@ function zoomable(img) {
   return box;
 }
 async function view_file(p, f) {
-  const body = el('div', {className: 'viewbody'}, el('p', {textContent: 'Loading…'}));
+  const body = el('div', {className: 'viewbody'}, loading());
   const drawing = ['dwg', 'dxf'].includes(ext(f));
   const download = el('a', {download: fileName(f), textContent: 'Download'});
   link('file', p, f).then(href => download.href = href, () => download.remove());
@@ -283,32 +300,54 @@ async function view_file(p, f) {
       el('span', {className: 'mute', textContent: [f['Email date'], size(f.Bytes)].filter(Boolean).join(' · ')}),
       download,
       local() && p.files.includes(f) ? local().releaseButton(p, f) : null,
-      drawing ? el('button', {textContent: 'PDF', onclick: async () => show_pdf(body, await link('pdf', p, f), fileName(f))}) : null,
+      drawing ? el('button', {textContent: 'PDF', onclick: () => guard(async () => {
+        body.replaceChildren(loading('Making the PDF…'));
+        await show_pdf(body, await link('pdf', p, f), fileName(f));
+      })}) : null,
       el('button', {textContent: 'Close', onclick: () => box.close()})), body);
   document.body.append(box);
   box.showModal();
+  // A file that cannot be fetched or read must not leave the animation turning for ever.
+  const guard = task => task().catch(error => {
+    console.error(error);
+    body.replaceChildren(el('p', {textContent: 'This file could not be shown. Use Download.'}));
+  });
+  guard(() => show_file(p, f, body));
+}
+async function show_file(p, f, body) {
+  const drawing = ['dwg', 'dxf'].includes(ext(f));
   const type = TYPES[ext(f)];
   // Phones cannot run the CAD viewer (and the hosted copy has none), so a drawing is shown as a picture.
   if ((onPhone() || window.CLOUD) && drawing) {
     const img = el('img', {alt: fileName(f), draggable: false});
     img.onerror = () => body.replaceChildren(el('p', {textContent: 'This drawing could not be shown. Download it and open it in CAD.'}));
-    body.replaceChildren(zoomable(img), el('p', {className: 'mute', textContent: 'Scroll or pinch to zoom, drag to move, double-click to fit. A reading copy: check dimensions in CAD.'}));
+    reveal(body, onLoad(img), zoomable(img), el('p', {className: 'mute', textContent: 'Scroll or pinch to zoom, drag to move, double-click to fit. A reading copy: check dimensions in CAD.'}));
     img.src = await link('svg', p, f).catch(() => 'data:,');
     return;
   }
   if (ext(f) === 'pdf') return show_pdf(body, await link('file', p, f), fileName(f));
-  if (type === 'Images') return body.replaceChildren(el('img', {src: await link('file', p, f), alt: fileName(f)}));
+  if (type === 'Images') {
+    const picture = el('img', {src: await link('file', p, f), alt: fileName(f)});
+    return reveal(body, onLoad(picture), picture);
+  }
   if (['csv', 'md', 'txt', 'json', 'yaml', 'yml', 'py', 'log', 'gitkeep'].includes(ext(f))) {
     const text = await (await fetch(await link('file', p, f))).text();
     return body.replaceChildren(el('pre', {textContent: text.replace(/^\uFEFF/, '')}));
   }
   if (drawing && data.viewer) {
-    return body.replaceChildren(el('iframe', {src: '/viewer/?p=' + encodeURIComponent(p.code + '/' + f.path), title: fileName(f)}));
+    const frame = el('iframe', {src: '/viewer/?p=' + encodeURIComponent(p.code + '/' + f.path), title: fileName(f)});
+    // The frame loads long before the drawing is read; the viewer's own status line says when it is done.
+    return reveal(body, done => {
+      const check = setInterval(() => {
+        const state = frame.contentDocument?.getElementById('state')?.textContent;
+        if (!frame.isConnected || (state && !state.startsWith('Loading'))) { clearInterval(check); done(); }
+      }, 400);
+    }, frame);
   }
   if (ext(f) === 'dwg') {
     const img = el('img', {className: 'drawing', src: url('thumb', p, f), alt: fileName(f)});
     img.onerror = () => img.replaceWith(el('p', {textContent: 'This drawing has no saved preview.'}));
-    return body.replaceChildren(img, el('p', {className: 'mute', textContent: 'Small preview saved inside the drawing. Download it to read dimensions in CAD.'}));
+    return reveal(body, onLoad(img), img, el('p', {className: 'mute', textContent: 'Small preview saved inside the drawing. Download it to read dimensions in CAD.'}));
   }
   const info = await (await fetch(await link('preview', p, f).catch(() => url('preview', p, f)))).json();
   if (info.type === 'zip') return body.replaceChildren(el('table', {}, el('tbody', {},
@@ -394,7 +433,7 @@ function runPage(p, run) {
     local() && run.status === 'review' ? local().reviewForm(p, run) : null];
 }
 function workTab(p, runId) {
-  if (!needFlow(p)) return [el('p', {textContent: 'Loading…'})];
+  if (!needFlow(p)) return [loading()];
   const run = flowData.runs.find(r => r.id === runId);
   if (run) return runPage(p, run);
   const tools = local()?.stepTools(p);
@@ -421,7 +460,7 @@ function offerCard(p, run) {
     el('p', {}, el('a', {href: `#/${p.code}/work/${run.id}`, textContent: run.status === 'review' && local() ? 'Review and approve →' : 'Checks and history →'})));
 }
 function offerTab(p) {
-  if (!needFlow(p)) return [el('p', {textContent: 'Loading…'})];
+  if (!needFlow(p)) return [loading()];
   const run = [...flowData.runs].reverse().find(r => r.step === 'offer' && r.offer);
   const card = run ? offerCard(p, run) : el('div', {className: 'panel empty', textContent: 'No quotation drafted here yet.'});
   return local() ? local().offerTab(p, card) : [card];
@@ -463,7 +502,7 @@ function ruleCard(r) {
 }
 function rulesPage() {
   crumbs('Rules');
-  if (!ruleList) { loadRules(); return [el('p', {textContent: 'Loading…'})]; }
+  if (!ruleList) { loadRules(); return [loading()]; }
   return [pageHead('Rules', 'Guidance used to draw and calculate; the more specific level wins. Until approved, everything built on a rule is highlighted.'),
     local() ? local().newRule() : null,
     ...[['global', 'All projects'], ['customer', 'Customers'], ['project', 'Projects']].flatMap(([level, label]) => {
