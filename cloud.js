@@ -107,9 +107,14 @@ window.CLOUD = (() => {
     const visited = new Set(), found = new Map();
     for (let depth = 0; level.length && depth < 5; depth++) {
       level = level.filter(id => !visited.has(id) && visited.add(id));
+      // Drive answers nothing at all when one folder in the question is closed to the person, as the data folder
+      // is for everyone but the admins. So it is asked about on its own.
+      const groups = level.filter(id => id === CONFIG.folderId).map(id => [id]);
+      const open = level.filter(id => id !== CONFIG.folderId);
+      for (let i = 0; i < open.length; i += 40) groups.push(open.slice(i, i + 40));
       const below = [];
-      for (let i = 0; i < level.length; i += 40) {
-        const parents = level.slice(i, i + 40).map(id => `'${id}' in parents`).join(' or ');
+      for (const group of groups) {
+        const parents = group.map(id => `'${id}' in parents`).join(' or ');
         below.push(...await owned(await list(`(${parents}) and (mimeType='${FOLDER}' or name='index.json')`)));
       }
       level = below.filter(f => f.mimeType === FOLDER).map(f => f.id);
