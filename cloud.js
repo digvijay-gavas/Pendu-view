@@ -6,7 +6,14 @@ window.CLOUD = (() => {
   const test = location.hostname === '127.0.0.1' && CONFIG.testApi;
   const API = test || 'https://www.googleapis.com/drive/v3/files';
   const TYPES = {pdf: 'application/pdf', svg: 'image/svg+xml', png: 'image/png', bmp: 'image/bmp', jpg: 'image/jpeg', jpeg: 'image/jpeg', json: 'application/json'};
-  let token = test ? 'test' : sessionStorage.getItem('token'), index = null, signing = null, readAt = 0;
+  // The login is kept until Google's token runs out (about an hour), so a refresh or a new tab does not ask again.
+  const LOGIN = 'pendu-login', ACCOUNT = 'pendu-account';
+  const held = () => {
+    try { const saved = JSON.parse(localStorage.getItem(LOGIN)); return saved.expires > Date.now() ? saved.token : null; }
+    catch { return null; }
+  };
+  const forget = () => { token = null; localStorage.removeItem(LOGIN); };
+  let token = test ? 'test' : held(), index = null, signing = null, readAt = 0, seen = '';
   const links = new Map();
   const note = text => document.getElementById('message').textContent = text;
 
@@ -23,26 +30,47 @@ window.CLOUD = (() => {
       box.showModal();
       button.onclick = () => {
         if (!CONFIG.clientId || !CONFIG.folderId) return void (text.textContent = 'This viewer is not set up yet.');
+        const account = localStorage.getItem(ACCOUNT);
         google.accounts.oauth2.initTokenClient({
-          client_id: CONFIG.clientId, scope: SCOPE,
+          client_id: CONFIG.clientId, scope: SCOPE, ...(account ? {hint: account} : {}),
           callback: reply => {
             if (!reply.access_token) return void (text.textContent = 'Sign-in was not completed.');
+            if (!google.accounts.oauth2.hasGrantedAllScopes(reply, SCOPE))
+              return void (text.textContent = 'Drive access was not allowed. Sign in again and tick the Google Drive box.');
             token = reply.access_token;
-            sessionStorage.setItem('token', token);
+            localStorage.setItem(LOGIN, JSON.stringify({token, expires: Date.now() + (Number(reply.expires_in || 3600) - 60) * 1000}));
             box.remove();
             signing = null;
             resolve();
           }
-        }).requestAccessToken();
+        }).requestAccessToken({prompt: account ? '' : 'select_account'});
       };
     });
+  }
+
+  // Signing out, or changing account, starts the page again with nothing remembered.
+  function signOut() {
+    forget();
+    localStorage.removeItem(ACCOUNT);
+    location.reload();
+  }
+  const button = (label, onclick) => Object.assign(document.createElement('button'), {textContent: label, onclick});
+
+  // Who is signed in: shown on screen, and given to Google next time so it does not ask which account.
+  async function account() {
+    if (test || !token) return '';
+    try {
+      const reply = await (await drive('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
+      localStorage.setItem(ACCOUNT, reply.user.emailAddress);
+      return reply.user.emailAddress;
+    } catch { return ''; }
   }
 
   async function drive(address) {
     for (;;) {
       if (!token) await signIn('Sign in to see the projects shared with you.');
       const reply = await fetch(address, {headers: {Authorization: 'Bearer ' + token}});
-      if (reply.status === 401) { token = null; sessionStorage.removeItem('token'); continue; }
+      if (reply.status === 401) { forget(); continue; }
       if (!reply.ok) throw new Error('Drive answered ' + reply.status);
       return reply;
     }
@@ -73,10 +101,12 @@ window.CLOUD = (() => {
   // Start at the data folder (admins) and at whatever was shared with this person, then walk down level by level.
   async function indexes() {
     const FOLDER = 'application/vnd.google-apps.folder';
-    let level = [CONFIG.folderId, ...(await owned(await list(`sharedWithMe and mimeType='${FOLDER}'`))).map(f => f.id)];
-    const seen = new Set(), found = new Map();
+    const shared = await list(`sharedWithMe and mimeType='${FOLDER}'`), mine = await owned(shared);
+    seen = `Drive lists ${shared.length} folder(s) shared with this account, ${mine.length} of them from the publisher.`;
+    let level = [CONFIG.folderId, ...mine.map(f => f.id)];
+    const visited = new Set(), found = new Map();
     for (let depth = 0; level.length && depth < 5; depth++) {
-      level = level.filter(id => !seen.has(id) && seen.add(id));
+      level = level.filter(id => !visited.has(id) && visited.add(id));
       const below = [];
       for (let i = 0; i < level.length; i += 40) {
         const parents = level.slice(i, i + 40).map(id => `'${id}' in parents`).join(' or ');
@@ -121,11 +151,21 @@ window.CLOUD = (() => {
         read().then(found => index = found, () => {});
       }
       if (!index) {
-        try { index = await read(); readAt = Date.now(); }
-        catch (error) {
-          document.getElementById('main').textContent = error.message;
-          token = null;
-          sessionStorage.removeItem('token');
+        try {
+          index = await read();
+          readAt = Date.now();
+          account().then(who => {
+            if (who && !document.getElementById('signout')) {
+              const out = button('Sign out', signOut);
+              Object.assign(out, {id: 'signout', className: 'small', title: who});
+              document.querySelector('.topbar').append(out);
+            }
+          });
+        } catch (error) {
+          const who = await account();
+          const line = words => Object.assign(document.createElement('p'), {textContent: words});
+          document.getElementById('main').replaceChildren(line(error.message), ...(who ? [line(`Signed in as ${who}. ${seen}`)] : []),
+            button('Try again', () => location.reload()), ' ', button('Use another account', signOut));
           throw error;
         }
       }
