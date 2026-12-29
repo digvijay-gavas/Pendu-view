@@ -470,7 +470,7 @@ function offerTab(p) {
   const top = [card, proposalList(p, run), priceForm(p, run)];
   return local() ? local().offerTab(p, top) : top;
 }
-const when = at => at.slice(0, 16).replace('T', ' ');
+const when = at => at ? new Date(at).toLocaleString('en-IN', {dateStyle: 'medium', timeStyle: 'short'}) : 'an unknown date';
 const amounts = prices => prices.map(v => v === null ? '—' : rupees(v)).join(' + ');
 // What named people propose. The owner decides: nothing here changes the quotation by itself.
 function proposalList(p, run) {
@@ -486,8 +486,9 @@ function proposalList(p, run) {
 // Only the hosted viewer shows this, and only to a person access.json lets propose a price for the project.
 function priceForm(p, run) {
   if (local() || !flowData.can_price || !run || run.status === 'approved') return null;
-  const sent = flowData.sent, known = sent && sent.run === run.id ? sent.prices : run.offer.lines.map(l => l.price);
-  const inputs = run.offer.lines.map((line, i) => el('input', {type: 'number', min: 0, step: 'any', value: known[i] ?? '', placeholder: 'price'}));
+  const sent = flowData.sent, known = sent && sent.run === run.id ? sent.prices : [];  // Empty until this person types one.
+  const inputs = run.offer.lines.map((line, i) => el('input', {type: 'number', min: 0, step: 'any', value: known[i] ?? '',
+    placeholder: line.price ? `type your price (the draft has ${rupees(line.price)})` : 'type your price'}));
   const note = el('textarea', {rows: 2, value: sent?.note || '', maxLength: 300});
   const state = el('p', {className: 'mute', textContent: sent ? `You sent ${amounts(sent.prices)} on ${when(sent.at)}.` : ''});
   const send = event => {
