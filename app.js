@@ -467,7 +467,43 @@ function offerTab(p) {
   if (!needFlow(p)) return [loading()];
   const run = [...flowData.runs].reverse().find(r => r.step === 'offer' && r.offer);
   const card = run ? offerCard(p, run) : el('div', {className: 'panel empty', textContent: 'No quotation drafted here yet.'});
-  return local() ? local().offerTab(p, card) : [card];
+  const top = [card, proposalList(p, run), priceForm(p, run)];
+  return local() ? local().offerTab(p, top) : top;
+}
+const when = at => at.slice(0, 16).replace('T', ' ');
+const amounts = prices => prices.map(v => v === null ? '—' : rupees(v)).join(' + ');
+// What named people propose. The owner decides: nothing here changes the quotation by itself.
+function proposalList(p, run) {
+  const found = flowData.proposals || [];
+  if (!found.length && !local()) return null;
+  return el('div', {className: 'panel'}, el('h3', {textContent: 'Proposed prices'}),
+    found.length ? el('div', {className: 'rows'}, found.map(f => el('div', {},
+      el('div', {}, el('b', {textContent: amounts(f.prices)}), ` · ${f.by} · ${when(f.at)}`, run && f.run !== run.id ? ' · for an earlier draft' : ''),
+      f.note ? el('div', {className: 'mute', textContent: f.note}) : null,
+      local() ? local().usePrices(f) : null))) : el('p', {className: 'mute', textContent: 'None fetched yet.'}),
+    local() ? local().fetchPrices() : null);
+}
+// Only the hosted viewer shows this, and only to a person access.json lets propose a price for the project.
+function priceForm(p, run) {
+  if (local() || !flowData.can_price || !run || run.status === 'approved') return null;
+  const sent = flowData.sent, known = sent && sent.run === run.id ? sent.prices : run.offer.lines.map(l => l.price);
+  const inputs = run.offer.lines.map((line, i) => el('input', {type: 'number', min: 0, step: 'any', value: known[i] ?? '', placeholder: 'price'}));
+  const note = el('textarea', {rows: 2, value: sent?.note || '', maxLength: 300});
+  const state = el('p', {className: 'mute', textContent: sent ? `You sent ${amounts(sent.prices)} on ${when(sent.at)}.` : ''});
+  const send = event => {
+    const prices = inputs.map(i => i.value === '' ? null : Number(i.value));
+    if (!prices.some(v => v > 0) || prices.some(v => v < 0)) return void (state.textContent = 'Enter a price first.');
+    const button = event.target;
+    button.disabled = true;
+    window.CLOUD.propose(p.code, {run: run.id, number: run.offer.number, prices, note: note.value.trim()}).then(
+      made => { flowData.sent = made; state.textContent = `Sent ${amounts(made.prices)}. The owner sees it at the next fetch and decides.`; },
+      error => state.textContent = 'Not sent: ' + error.message).finally(() => button.disabled = false);
+  };
+  return el('div', {className: 'panel'}, el('h3', {textContent: 'Propose a price'}),
+    el('p', {className: 'mute', textContent: 'Price before tax. The owner accepts or changes it; nothing goes to the customer from here.'}),
+    el('div', {className: 'form'}, run.offer.lines.map((line, i) => el('label', {className: 'wide'}, `${line.description} (${line.qty} ${line.unit}), unit price ₹`, inputs[i])),
+      el('label', {className: 'wide'}, 'Note (optional)', note)),
+    el('div', {className: 'tools'}, el('button', {className: 'primary', textContent: 'Send price', onclick: send})), state);
 }
 function detail(p, tab, extra) {
   const at = data.stages.indexOf(p.stage);

@@ -1,10 +1,15 @@
 // Reads the dashboard's data from a Google Drive folder, signed in as the person looking.
-// Read-only: the only scope asked for is drive.readonly, and only folders owned by the publishing account are read.
+// Signing in asks only to read (drive.readonly), and only folders owned by the publishing account are believed.
+// A person allowed to propose a price is also asked, when sending one, to let the app create its own files
+// (drive.file): the price is a file in their Drive, shared with the publishing account and with nobody else.
 window.CLOUD = (() => {
   const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
   // On 127.0.0.1 a test server stands in for Drive and no sign-in happens.
   const test = location.hostname === '127.0.0.1' && CONFIG.testApi;
   const API = test || 'https://www.googleapis.com/drive/v3/files';
+  const UPLOAD = test ? `${test}-upload` : 'https://www.googleapis.com/upload/drive/v3/files';
+  const ABOUT = test ? `${test}/about` : 'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)';
+  const WRITE = 'https://www.googleapis.com/auth/drive.file';
   const TYPES = {pdf: 'application/pdf', svg: 'image/svg+xml', png: 'image/png', bmp: 'image/bmp', jpg: 'image/jpeg', jpeg: 'image/jpeg', json: 'application/json'};
   // The login is kept until Google's token runs out (about an hour), so a refresh or a new tab does not ask again.
   const LOGIN = 'pendu-login', ACCOUNT = 'pendu-account';
@@ -58,10 +63,10 @@ window.CLOUD = (() => {
 
   // Who is signed in: shown on screen, and given to Google next time so it does not ask which account.
   async function account() {
-    if (test || !token) return '';
+    if (!token) return '';
     try {
-      const reply = await (await drive('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
-      localStorage.setItem(ACCOUNT, reply.user.emailAddress);
+      const reply = await (await drive(ABOUT)).json();
+      if (!test) localStorage.setItem(ACCOUNT, reply.user.emailAddress);
       return reply.user.emailAddress;
     } catch { return ''; }
   }
@@ -79,7 +84,7 @@ window.CLOUD = (() => {
   async function list(q) {
     const files = [];
     for (let page = ''; ;) {
-      const reply = await (await drive(`${API}?pageSize=1000&fields=${encodeURIComponent('nextPageToken,files(id,name,mimeType,owners(emailAddress))')}` +
+      const reply = await (await drive(`${API}?pageSize=1000&fields=${encodeURIComponent('nextPageToken,files(id,name,mimeType,modifiedTime,owners(emailAddress))')}` +
         `&q=${encodeURIComponent(q + ' and trashed=false')}&pageToken=${page}`)).json();
       files.push(...reply.files);
       if (!(page = reply.nextPageToken)) return files;
@@ -123,12 +128,50 @@ window.CLOUD = (() => {
     return Promise.all([...found.keys()].map(async id => (await drive(`${API}/${id}?alt=media`)).json()));
   }
 
+  const priceFile = code => `pendu-price-${code}.json`;
+  const mineNamed = code => list(`name='${priceFile(code)}' and 'me' in owners`);
+
+  // Google's window must open straight from the press, so this is called before anything is awaited.
+  function writeToken() {
+    if (test) return Promise.resolve('test');
+    return new Promise((resolve, reject) => google.accounts.oauth2.initTokenClient({
+      client_id: CONFIG.clientId, scope: WRITE, hint: localStorage.getItem(ACCOUNT) || '', include_granted_scopes: false,
+      callback: reply => reply.access_token && google.accounts.oauth2.hasGrantedAllScopes(reply, WRITE)
+        ? resolve(reply.access_token) : reject(new Error('Permission was not given.')),
+      error_callback: () => reject(new Error('Google’s window was closed.'))
+    }).requestAccessToken({prompt: ''}));
+  }
+
+  function propose(code, given) {
+    const permission = writeToken();
+    return permission.then(async key => {
+      const call = async (address, method, body, type = 'application/json') => {
+        const reply = await fetch(address, {method, body, headers: {Authorization: 'Bearer ' + key, 'Content-Type': type}});
+        if (!reply.ok) throw new Error('Drive answered ' + reply.status);
+        return reply.json();
+      };
+      const body = JSON.stringify(given), old = (await mineNamed(code))[0];
+      let id = old?.id;
+      if (id) await call(`${UPLOAD}/${id}?uploadType=media`, 'PATCH', body);
+      else {
+        const edge = 'pendu-' + crypto.randomUUID();
+        const part = text => `--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${text}\r\n`;
+        id = (await call(`${UPLOAD}?uploadType=multipart`, 'POST', part(JSON.stringify({name: priceFile(code)})) + part(body) + `--${edge}--`,
+          `multipart/related; boundary=${edge}`)).id;
+      }
+      // Shared with the publishing account only, without a mail; repeated in case an earlier try stopped here.
+      await call(`${API}/${id}/permissions?sendNotificationEmail=false`, 'POST',
+        JSON.stringify({type: 'user', role: 'reader', emailAddress: index.flows[code].send_to}));
+      return index.flows[code].sent = {...given, at: new Date().toISOString()};
+    });
+  }
+
   async function read() {
     const all = await indexes();
     if (!all.length) throw new Error('No projects are shared with this Google account.');
     const out = {projects: {waiting: [], viewer: false, readonly: true, stages: all[0].stages, priorities: all[0].priorities,
                             projects: [], broken: []}, rules: {rules: []}, flows: {}, files: {}};
-    const rules = new Map(), done = new Set();
+    const rules = new Map(), done = new Set(), me = (await account()).toLowerCase();
     const files = part => Object.entries(part.files).map(([key, entry]) =>
       [key, Object.fromEntries(Object.entries(entry).map(([route, name]) => [route, {name, id: part.ids[name]}]))]);
     // Where both copies of a project are visible, the internal one is used.
@@ -140,7 +183,7 @@ window.CLOUD = (() => {
       out.projects.brand ||= part.brand || '';
       out.projects.projects.push(part.project);
       out.projects.waiting.push(...part.waiting || []);
-      if (part.flow) out.flows[code] = part.flow;
+      if (part.flow) out.flows[code] = {...part.flow, can_price: (part.pricers || []).includes(me), send_to: part.owner};
       for (const rule of part.rules || []) rules.set(rule.id, rule);
       for (const [key, entry] of files(part)) out.files[key] = entry;
     }
@@ -152,6 +195,11 @@ window.CLOUD = (() => {
     }
     out.projects.projects.sort((a, b) => a.code.localeCompare(b.code));
     out.rules.rules = [...rules.values()];
+    for (const [code, flow] of Object.entries(out.flows)) {
+      if (!flow.can_price) continue;
+      const file = (await mineNamed(code))[0];
+      if (file) flow.sent = {...await (await drive(`${API}/${file.id}?alt=media`)).json(), at: file.modifiedTime || ''};
+    }
     note('Updated ' + all.map(p => p.published).sort().pop().replace('T', ' '));
     return out;
   }
@@ -168,7 +216,7 @@ window.CLOUD = (() => {
           index = await read();
           readAt = Date.now();
           account().then(who => {
-            if (who && !document.getElementById('signout')) {
+            if (who && !test && !document.getElementById('signout')) {
               const out = button('Sign out', signOut);
               Object.assign(out, {id: 'signout', className: 'small', title: who});
               document.querySelector('.topbar').append(out);
@@ -187,6 +235,7 @@ window.CLOUD = (() => {
       if (path === '/api/quotations') return index.quotations;
       return index.flows[path.split('/').pop()] || {steps: [], runs: [], params: []};
     },
+    propose,
     link(route, key) {
       const {name, id} = index.files[key]?.[route] || {};
       if (!id) return Promise.reject(new Error('Not published'));
