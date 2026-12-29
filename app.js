@@ -4,7 +4,7 @@
 // the hosted viewer is built from this file without it. Change a view here and both apps get it.
 let testsOpen = false;  // Test projects start collapsed.
 let data, view = 'list', filter = '', query = '', dirty = false, shown = location.hash;
-let flowData = null, flowCode = '', ruleList = null;
+let flowData = null, flowCode = '', ruleList = null, quoteData = null;
 let side = 'input', kind = 'All';
 const main = document.getElementById('main');
 
@@ -59,9 +59,11 @@ const limitedOnly = () => data.projects.length && data.projects.every(p => p.lim
 function pages() {
   const all = {
     '': ['overview', 'Overview', overviewPage], projects: ['projects', 'Projects', projectsPage],
-    ...(local() ? {review: ['review', 'Review', local().reviewPage], quotations: ['quotations', 'Quotations', local().quotationsPage]} : {}),
+    ...(local() ? {review: ['review', 'Review', local().reviewPage]} : {}),
+    ...(local() || data.accounts ? {quotations: ['quotations', 'Quotations', quotationsPage]} : {}),
     rules: ['rules', 'Rules', rulesPage]};
   if (limitedOnly()) { delete all.rules; delete all['']; }
+  if (data.accounts && !data.projects.length) return {quotations: all.quotations};  // The accountant alone.
   return all;
 }
 function drawNav(current) {
@@ -457,6 +459,8 @@ function offerCard(p, run) {
     el('div', {className: 'amount', textContent: o.total ? rupees(o.total) : 'Price not entered'}),
     el('div', {className: 'mute', textContent: `${o.customer} · ${o.date} · including ${o.tax_type} ${o.tax_rate}%`}),
     fileCards(p, run),
+    local() && run.approved_file ? el('div', {className: 'tools'}, local().releaseButton(p, run.approved_file),
+      el('span', {className: 'mute', textContent: 'The approved copy, for the customer login.'})) : null,
     el('p', {}, el('a', {href: `#/${p.code}/work/${run.id}`, textContent: run.status === 'review' && local() ? 'Review and approve →' : 'Checks and history →'})));
 }
 function offerTab(p) {
@@ -480,6 +484,38 @@ function detail(p, tab, extra) {
     el('nav', {className: 'tabs'}, Object.entries(tabs).map(([key, [label]]) =>
       el('a', {href: `#/${p.code}/${key}`, className: key === tab ? 'on' : '', textContent: label}))),
     ...tabs[tab][1](p)];
+}
+
+// ---- Quotations ----------------------------------------------------------------------
+// For the owner and the accountant: it spans customers.
+function quotationsPage() {
+  crumbs('Quotations');
+  if (!quoteData) {
+    getJSON('/api/quotations').then(found => { quoteData = found; render(); });
+    return [loading()];
+  }
+  const number = q => q.number + ((q.quote_revision ?? q.revision) ? ' R' + (q.quote_revision ?? q.revision) : '');
+  const open = q => q.file ? view_file({code: q.code, limited: true}, {path: q.file, exists: true}) : say('No file for this draft');
+  const drafts = quoteData.drafts.filter(q => !q.test), tests = quoteData.drafts.filter(q => q.test);
+  const draftTable = list => el('div', {className: 'panel flush'}, table(['Quotation', 'Project', 'Customer', 'Date', 'Before tax', 'With tax', 'Tax', 'Status'],
+    list.map(q => el('tr', {className: 'link', onclick: () => open(q)},
+      cell('', el('b', {textContent: number(q)})), cell('Project', q.code), cell('', q.customer), cell('Date', q.date),
+      cell('Before tax', q.total ? rupees(q.subtotal) : '—'), cell('With tax', q.total ? rupees(q.total) : 'price not entered'),
+      cell('Tax', `${q.tax_type} ${q.tax_rate}%`), cell('', statusChip(q.status))))));
+  return [pageHead('Quotations', 'Drafts, what was quoted before, and the tax charged to each customer. Press a draft to open it.'),
+    el('h2', {textContent: 'Tax, for the accountant to check'}),
+    el('div', {className: 'panel flush'}, table(['Customer', 'State', 'Charged', 'Checked', ''], quoteData.tax.map(t =>
+      el('tr', {}, cell('', el('b', {textContent: t.customer})), cell('State', t.state || 'not known'), cell('Charged', t.type),
+        cell('Checked', t.checked_by ? `${t.checked_by}, ${t.checked_on}` : chip('assumed, not checked', 'review')),
+        cell('', local() ? local().taxCheck(t) : null))))),
+    el('h2', {textContent: 'Drafts'}),
+    drafts.length ? draftTable(drafts) : el('div', {className: 'panel empty', textContent: 'No drafts yet.'}),
+    tests.length ? el('details', {}, el('summary', {textContent: `Test projects (${tests.length})`}), draftTable(tests)) : null,
+    el('h2', {textContent: 'Quoted before'}),
+    el('div', {className: 'panel flush'}, table(['Quotation', 'Projects', 'Date', 'Before tax', 'With tax', 'Tax'],
+      [...quoteData.past].sort((a, b) => b.date.localeCompare(a.date) || b.revision - a.revision).map(q =>
+        el('tr', {}, cell('', el('b', {textContent: number(q)})), cell('Projects', q.projects.join(', ')), cell('Date', q.date),
+          cell('Before tax', rupees(q.lines.reduce((t, l) => t + l.price * l.qty, 0))), cell('With tax', rupees(q.total)), cell('Tax', q.tax_type)))))];
 }
 
 // ---- Rules ---------------------------------------------------------------------------
@@ -517,7 +553,7 @@ function render() {
   const [code, tab, extra] = location.hash.slice(2).split('/');
   const project = data.projects.find(p => p.code === code);
   const all = pages();
-  const page = all[code || ''] || all.projects;
+  const page = all[code || ''] || all.projects || Object.values(all)[0];
   drawNav(project ? 'projects' : Object.keys(all).find(k => all[k] === page));
   main.replaceChildren(...(project ? detail(project, tab, extra) : page[2]()).flat(Infinity).filter(Boolean));
 }
@@ -526,7 +562,7 @@ addEventListener('hashchange', () => {
   if (dirty && !confirm('Discard unsaved changes?')) { location.hash = shown; return; }
   if (location.hash.split('/')[1] !== shown.split('/')[1]) { side = 'input'; kind = 'All'; }
   dirty = false;
-  flowData = ruleList = null;
+  flowData = ruleList = quoteData = null;
   window.LOCAL?.reset();
   shown = location.hash;
   say('');

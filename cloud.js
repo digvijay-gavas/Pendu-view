@@ -129,8 +129,11 @@ window.CLOUD = (() => {
     const out = {projects: {waiting: [], viewer: false, readonly: true, stages: all[0].stages, priorities: all[0].priorities,
                             projects: [], broken: []}, rules: {rules: []}, flows: {}, files: {}};
     const rules = new Map(), done = new Set();
+    const files = part => Object.entries(part.files).map(([key, entry]) =>
+      [key, Object.fromEntries(Object.entries(entry).map(([route, name]) => [route, {name, id: part.ids[name]}]))]);
     // Where both copies of a project are visible, the internal one is used.
-    for (const part of all.sort((a, b) => (a.kind === 'customer') - (b.kind === 'customer'))) {
+    const accounts = all.find(part => part.kind === 'accounts');  // Only the accountant and admins can open it.
+    for (const part of all.filter(part => part !== accounts).sort((a, b) => (a.kind === 'customer') - (b.kind === 'customer'))) {
       const code = part.project.code;
       if (done.has(code)) continue;
       done.add(code);
@@ -139,8 +142,13 @@ window.CLOUD = (() => {
       out.projects.waiting.push(...part.waiting || []);
       if (part.flow) out.flows[code] = part.flow;
       for (const rule of part.rules || []) rules.set(rule.id, rule);
-      for (const [key, entry] of Object.entries(part.files))
-        out.files[key] = Object.fromEntries(Object.entries(entry).map(([route, name]) => [route, {name, id: part.ids[name]}]));
+      for (const [key, entry] of files(part)) out.files[key] = entry;
+    }
+    if (accounts) {
+      out.quotations = accounts.quotations;
+      out.projects.accounts = true;
+      out.projects.brand ||= accounts.brand || '';
+      for (const [key, entry] of files(accounts)) out.files[key] ||= entry;
     }
     out.projects.projects.sort((a, b) => a.code.localeCompare(b.code));
     out.rules.rules = [...rules.values()];
@@ -176,6 +184,7 @@ window.CLOUD = (() => {
       }
       if (path === '/api/projects') return index.projects;
       if (path === '/api/rules') return index.rules;
+      if (path === '/api/quotations') return index.quotations;
       return index.flows[path.split('/').pop()] || {steps: [], runs: [], params: []};
     },
     link(route, key) {
