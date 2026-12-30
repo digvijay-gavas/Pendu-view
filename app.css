@@ -91,7 +91,7 @@ td.num,th.num{text-align:right;white-space:nowrap}
 /* Chips and states */
 .chip{display:inline-block;padding:1px 10px;border-radius:99px;font-size:12px;font-weight:600;background:#e8ecf2;color:#3d4a5a;text-transform:capitalize;white-space:nowrap}
 .chip.enquiry{background:#fdecd0;color:#8a4b06}.chip.offer{background:#fbf0c0;color:#6f5600}.chip.order{background:#e9e3fb;color:#4c3799}
-.chip.design{background:#dceafd;color:#12529f}.chip.delivered,.chip.approved{background:#d9f2e0;color:#05603a}
+.chip.design{background:#dceafd;color:#12529f}.chip.delivered,.chip.approved,.chip.recorded,.chip.supply{background:#d9f2e0;color:#05603a}
 .chip.high,.chip.rejected{background:#fde0de;color:#912018}.chip.review{background:#fbf0c0;color:#6f5600}
 .chip.changes{background:#fdecd0;color:#8a4b06;text-transform:none}.chip.test{background:#6b21a8;color:#fff}
 .ok{color:var(--good)}.warn{color:var(--warn)}.fail,.late{color:var(--bad);font-weight:600}

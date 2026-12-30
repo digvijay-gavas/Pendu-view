@@ -367,7 +367,8 @@ function filesTab(p) {
   shownFiles.sort((a, b) => b['Email date'].localeCompare(a['Email date']) || fileName(a).localeCompare(fileName(b)));
   return [
     el('div', {className: 'tools'},
-      segment([['input', `Customer input (${count(p, 'input')})`], ['output', `Delivered to customer (${count(p, 'output')})`]], side, key => { side = key; render(); }),
+      segment([['input', `Customer input (${count(p, 'input')})`], ['output', `Delivered to customer (${count(p, 'output')})`],
+        ...(count(p, 'supplier') ? [['supplier', `To supplier (${count(p, 'supplier')})`]] : [])], side, key => { side = key; render(); }),
       el('span', {className: 'spacer'}),
       segment(kinds.map(k => [k, k]), kind, key => { kind = key; render(); })),
     shownFiles.length ? el('div', {className: 'gallery'}, shownFiles.map(f =>
@@ -386,9 +387,18 @@ function summaryTab(p) {
     ['Notes', p.notes], ['Last mail', p.last_mail], ['Checked on', p.checked_on], ['Gmail search', p.gmail_search || p.code],
     ['Data collection', `${p.collection?.state || 'waiting'}. ${p.collection?.note || ''}`],
     ['Files', `${count(p, 'input')} from customer, ${count(p, 'output')} delivered`]];
-  return [el('div', {className: 'panel'},
+  return [paymentsPanel(p), el('div', {className: 'panel'},
     el('div', {className: 'panel-head'}, el('h3', {textContent: 'Project details'}), local() ? local().editButton() : null),
     el('dl', {}, facts.map(([k, v]) => [el('dt', {textContent: k}), el('dd', {textContent: v || '—'})])))];
+}
+// What the customer owes on a supply order, and what has arrived.
+function paymentsPanel(p) {
+  if (!p.payments?.length) return null;
+  const due = p.payments.filter(x => !x.received_on).reduce((a, x) => a + x.amount, 0);
+  return el('div', {className: 'panel'}, el('h3', {textContent: `Payments · ${due ? rupees(due) + ' not marked received' : 'all received'}`}),
+    table(['Part', 'When', 'Amount', 'Received', ''], p.payments.map((x, i) => el('tr', {},
+      cell('', `${x.percent}%`), cell('', x.when), cell('', rupees(x.amount)), cell('', x.received_on || 'not marked'),
+      cell('', local() ? local().receiveButton(p, i, x) : null)))));
 }
 function historyTab(p) {
   const history = [...(p.history || [])].reverse();
@@ -442,7 +452,7 @@ function workTab(p, runId) {
   return [
     el('div', {className: 'panel flush'}, table(['Step', 'Starts when', 'Status', ''],
       flowData.steps.map(s => el('tr', {},
-        cell('', el('b', {textContent: s.title})), cell('', el('span', {className: 'mute', textContent: s.trigger})), cell('', statusChip(s.status)),
+        cell('', el('b', {textContent: s.title})), cell('', el('span', {className: 'mute', textContent: s.note || s.trigger})), cell('', statusChip(s.status)),
         cell('', s.last ? el('a', {href: `#/${p.code}/work/${s.last}`, textContent: s.status === 'review' ? 'Review' : 'Open'}) : null, ' ',
           tools ? tools.run(s.key) : null))))),
     tools ? tools.below : null,
@@ -515,9 +525,10 @@ function detail(p, tab, extra) {
   crumbs(['Projects', '#/projects'], p.code, tabs[tab][0].replace(/ \(\d+\)$/, ''));
   return [
     el('div', {className: 'hero'},
-      el('h1', {}, p.code, testChip(p), p.limited ? null : chip(p.stage), late(p) ? chip('overdue', 'high') : null),
+      el('h1', {}, p.code, testChip(p), p.type === 'supply' ? chip('supply') : null, p.limited ? null : chip(p.stage), late(p) ? chip('overdue', 'high') : null),
       el('div', {className: 'mute', textContent: `${p.customer} · ${p.title}`}),
-      p.limited ? null : el('div', {className: 'steps'}, data.stages.map((s, i) => el('span', {textContent: s, className: i === at ? 'now' : i < at ? 'done' : ''})))),
+      p.limited ? null : el('div', {className: 'steps'}, data.stages.map((s, i) => p.type === 'supply' && s === 'design' ? null
+        : el('span', {textContent: s, className: i === at ? 'now' : i < at ? 'done' : ''})))),
     el('nav', {className: 'tabs'}, Object.entries(tabs).map(([key, [label]]) =>
       el('a', {href: `#/${p.code}/${key}`, className: key === tab ? 'on' : '', textContent: label}))),
     ...tabs[tab][1](p)];
