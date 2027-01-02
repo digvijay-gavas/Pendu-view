@@ -87,6 +87,7 @@ td.num,th.num{text-align:right;white-space:nowrap}
 .rows a{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);color:var(--ink)}
 .rows a:last-child{border-bottom:0}.rows a:hover{text-decoration:none;background:var(--soft)}
 .rows .grow{flex:1;min-width:0}
+.rows>div{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid var(--line)}.rows>div input{width:180px}
 
 /* Chips and states */
 .chip{display:inline-block;padding:1px 10px;border-radius:99px;font-size:12px;font-weight:600;background:#e8ecf2;color:#3d4a5a;text-transform:capitalize;white-space:nowrap}

@@ -124,7 +124,8 @@ function overviewPage() {
       panel('Needs attention', needs.length ? el('div', {className: 'rows'}, needs.map(attention))
         : el('p', {className: 'empty', textContent: 'Nothing is waiting.'})),
       data.readonly ? null : panel('Waiting for review', waiting.length ? el('div', {className: 'rows'}, waiting.slice(0, 6).map(reviewRow))
-        : el('p', {className: 'empty', textContent: 'Nothing to review.'})))];
+        : el('p', {className: 'empty', textContent: 'Nothing to review.'}))),
+    local()?.leadPanel()];
 }
 const reviewRow = w => el('a', {href: `#/${w.code}/work/${w.id}`},
   el('b', {textContent: w.code}),
