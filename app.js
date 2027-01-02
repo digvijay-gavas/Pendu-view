@@ -3,6 +3,8 @@
 // Views shared by both apps. The local dashboard adds local.js (editing, review, offers, approvals);
 // the hosted viewer is built from this file without it. Change a view here and both apps get it.
 let testsOpen = false;  // Test projects start collapsed.
+const stagesOf = key => data.stages.filter(s => key !== 'supply' || s !== 'design');  // Supply jobs design nothing.
+let listKind = '';  // Project list tab: all, design or supply.
 let data, view = 'list', filter = '', query = '', dirty = false, shown = location.hash;
 let flowData = null, flowCode = '', ruleList = null, quoteData = null;
 let side = 'input', kind = 'All';
@@ -91,7 +93,7 @@ const cell = (label, ...kids) => { const td = el('td', {}, ...kids); if (label) 
 const byUrgency = (a, b) => late(b) - late(a) ||
   data.priorities.indexOf(a.priority) - data.priorities.indexOf(b.priority) ||
   data.stages.indexOf(a.stage) - data.stages.indexOf(b.stage) || a.code.localeCompare(b.code);
-const showStage = stage => { filter = stage; location.hash = '/projects'; };
+const showStage = stage => { listKind = ''; filter = stage; location.hash = '/projects'; };
 function tile(label, number, href, alert, onclick) {
   return el('a', {className: 'tile' + (alert && number ? ' alert' : ''), href, onclick},
     el('span', {textContent: label}), el('b', {textContent: number}));
@@ -138,13 +140,13 @@ const reviewRow = w => el('a', {href: `#/${w.code}/work/${w.id}`},
 function matching() {
   const q = query.toLowerCase();
   return data.projects
-    .filter(p => (!filter || p.stage === filter) && [p.code, p.customer, p.title, p.next_action].join(' ').toLowerCase().includes(q))
+    .filter(p => (!listKind || (p.type || 'design') === listKind) && (!filter || p.stage === filter) && [p.code, p.customer, p.title, p.next_action].join(' ').toLowerCase().includes(q))
     .sort(byUrgency);
 }
 function results(test) {
   const found = matching().filter(p => !!p.test === test);
   if (view === 'board') {
-    return el('div', {className: 'board'}, data.stages.map(stage => el('div', {className: 'column'},
+    return el('div', {className: 'board'}, stagesOf(listKind).map(stage => el('div', {className: 'column'},
       el('h3', {textContent: `${stage} (${found.filter(p => p.stage === stage).length})`}),
       found.filter(p => p.stage === stage).map(p => el('a', {className: 'card', href: '#/' + p.code},
         el('b', {textContent: p.code}), ' ', testChip(p), ' ', p.priority === 'high' ? chip('high') : null,
@@ -177,10 +179,17 @@ function projectsPage() {
     const next = results(false), nextTests = testSection();
     body.replaceWith(next); tests.replaceWith(nextTests); body = next; tests = nextTests;
   };
-  const stages = limitedOnly() ? null : segment([['', 'All'], ...data.stages.map(s => [s, s[0].toUpperCase() + s.slice(1)])], filter,
+  const real = data.projects.filter(p => !p.test);
+  const kinds = segment([['', 'All'], ['design', 'Design'], ['supply', 'Supply']].map(([key, label]) =>
+    [key, `${label} (${real.filter(p => !key || (p.type || 'design') === key).length})`]), listKind,
+    key => { listKind = key; if (!stagesOf(key).includes(filter)) filter = ''; render(); });
+  const inKind = real.filter(p => !listKind || (p.type || 'design') === listKind);
+  const stages = limitedOnly() ? null : segment([['', `All (${inKind.length})`], ...stagesOf(listKind).map(s =>
+    [s, `${s[0].toUpperCase() + s.slice(1)} (${inKind.filter(p => p.stage === s).length})`])], filter,
     key => { filter = key; render(); });
   return [
     pageHead('Projects', `${data.projects.filter(p => !p.test).length} projects`, local() ? local().newProjectButton() : chip('view only')),
+    el('div', {className: 'tools'}, kinds),
     el('div', {className: 'tools'},
       el('input', {type: 'search', placeholder: 'Search projects', value: query, ariaLabel: 'Search projects',
         oninput: e => { query = e.target.value; refresh(); }}),
@@ -389,9 +398,17 @@ function summaryTab(p) {
     ['Notes', p.notes], ['Last mail', p.last_mail], ['Checked on', p.checked_on], ['Gmail search', p.gmail_search || p.code],
     ['Data collection', `${p.collection?.state || 'waiting'}. ${p.collection?.note || ''}`],
     ['Files', `${count(p, 'input')} from customer, ${count(p, 'output')} delivered`]];
-  return [paymentsPanel(p), el('div', {className: 'panel'},
+  return [optionsPanel(p), paymentsPanel(p), el('div', {className: 'panel'},
     el('div', {className: 'panel-head'}, el('h3', {textContent: 'Project details'}), local() ? local().editButton() : null),
     el('dl', {}, facts.map(([k, v]) => [el('dt', {textContent: k}), el('dd', {textContent: v || '—'})])))];
+}
+// Alternative scopes offered while negotiating; the order fixes one.
+function optionsPanel(p) {
+  if (!p.offer_options?.length) return null;
+  const chosen = p.offer_options.find(o => o.chosen);
+  return el('div', {className: 'panel'}, el('h3', {textContent: `Options offered · ${chosen ? 'one chosen' : 'none chosen yet'}`}),
+    table(['Scope', 'Amount', 'Offered', 'Where', ''], p.offer_options.map(o => el('tr', {},
+      cell('', o.scope), cell('', rupees(o.amount)), cell('', o.offered_on), cell('', o.source), cell('', o.chosen ? chip('chosen') : null)))));
 }
 // What the customer owes on a supply order, and what has arrived.
 function paymentsPanel(p) {
