@@ -200,6 +200,7 @@ window.CLOUD = (() => {
       const file = (await mineNamed(code))[0];
       if (file) flow.sent = {...await (await drive(`${API}/${file.id}?alt=media`)).json(), at: file.modifiedTime || ''};
     }
+    out.projects.user = me ? `Signed in as ${me}` : '';
     note('Updated ' + all.map(p => p.published).sort().pop().replace('T', ' '));
     return out;
   }

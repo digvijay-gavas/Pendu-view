@@ -34,8 +34,9 @@ async function load() {
   if (data.broken.length) say('Could not read: ' + data.broken.join('; '));
   if (data.brand) {
     document.getElementById('brand').textContent = data.brand;
-    document.getElementById('mark').textContent = data.brand.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+    document.getElementById('mark').textContent = data.brand.split(/\s+/).filter(w => /^\w/.test(w)).map(w => w[0]).join('').slice(0, 2).toUpperCase();
   }
+  document.getElementById('who').textContent = data.user || '';
   render();
 }
 
