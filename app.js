@@ -189,12 +189,12 @@ function projectsPage() {
     key => { filter = key; render(); });
   return [
     pageHead('Projects', `${data.projects.filter(p => !p.test).length} projects`, local() ? local().newProjectButton() : chip('view only')),
-    el('div', {className: 'tools'}, kinds),
+    el('div', {className: 'tools'}, kinds, el('span', {className: 'spacer'}),
+      segment([['list', 'List'], ['board', 'Board']], view, key => { view = key; render(); })),
     el('div', {className: 'tools'},
       el('input', {type: 'search', placeholder: 'Search projects', value: query, ariaLabel: 'Search projects',
         oninput: e => { query = e.target.value; refresh(); }}),
-      stages, el('span', {className: 'spacer'}),
-      segment([['list', 'List'], ['board', 'Board']], view, key => { view = key; render(); })),
+      stages),
     body, tests];
 }
 
